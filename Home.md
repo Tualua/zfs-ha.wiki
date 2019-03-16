@@ -1,5 +1,7 @@
 All credits goes to @ewwhite for his original guide https://github.com/ewwhite/zfs-ha/wiki
 
+This guide is in early alpha version, mostly written for myself
+
 ZFS High-Availability vNAS
 =========================
 
@@ -118,7 +120,7 @@ Edit multipath configuration for node #1
 For node #2
 
     defaults {
-      user_friendly_names yes
+      user_friendly_names no
       find_multipaths yes
       reservation_key 0x2
     }
@@ -137,26 +139,19 @@ This allows the ZFS pool to be exported and imported to each cluster node during
 
 Networking depends on how clients will consume data from this NAS.
 
-For most of my builds, I use [LACP bonding](https://en.wikipedia.org/wiki/Link_aggregation#Link_Aggregation_Control_Protocol) from the storage array to the switches and maintain an IP on the data network for system management. The most basic requirement is to have an IP for each host, plus a virtual IP (VIP) that can float to the active node. NFS clients will use this virtual IP.
-
-I prefer to segregate traffic by VLAN, so I create a single master LACP bond interface with separate VLAN interfaces, e.g. `bond0.10`,`bond0.777`,`bond0.91`.  
-
-Example `/etc/sysconfig/network-scripts/` [interface script files here](http://pastebin.com/g3fiUm41).
-
-NetworkManager isn't necessary for this since the bond interfaces will likely require hand-editing.
-
-    systemctl stop NetworkManager
-    systemctl disable NetworkManager
-
 Populate `/etc/hosts` files with the cluster members' hostnames and add a second heartbeat address ring for Corosync.
 
     # Management addresses of both nodes
-    172.16.40.15	zfs-node1.ewwhite.net zfs-node1
-    172.16.40.16	zfs-node2.ewwhite.net zfs-node2
-    
-    # Cluster ring address for heartbeat
-    192.168.91.1	zfs-node1-ext
-    192.168.91.2	zfs-node2-ext
+    10.224.31.31    stor-node1.homelab.mvdnet.org   stor-node1
+    10.224.31.32    stor-node1.homelab.mvdnet.org   stor-node2
+
+    # Data
+    192.168.90.1    stor-node1-data
+    192.168.90.2    stor-node2-data
+
+    # Heartbeat
+    192.168.99.1    stor-node1-hb
+    192.168.99.2    stor-node2-hb
 
 Ensure each of the addresses can be reached from either host.
 
@@ -168,108 +163,74 @@ Due to the use of `dm-multipath`, we want to build the ZFS pool using the device
 
 There are a few ways to determine the drive layout and identify disks. This will depend on the HBAs and JBOD enclosure in use. It makes sense to record the SAS [WWN](https://en.wikipedia.org/wiki/World_Wide_Name) of each of the disks you'll be using.
 
-In some cases, it is possible to enumerate drives and identifying WWNs programmatically or by examining sysfs entries. For example, with the HP H221 SAS HBA:
-
-    cd /sys/class/enclosure
-    
-    [root@zfs1-1 /sys/class/enclosure]# ls
-    0:0:11:0  0:0:23:0
-    
-    [root@zfs1-1 /sys/class/enclosure/0:0:11:0]# ll
-    total 0
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 0
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 1
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 10
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 11
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 2
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 3
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 4
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 5
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 6
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 7
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 8
-    drwxr-xr-x 3 root root    0 Jul  6 11:57 9
-    -r--r--r-- 1 root root 4096 Jul  6 11:57 components
-    lrwxrwxrwx 1 root root    0 Jul  6 11:57 device -> ../../../0:0:11:0
-    drwxr-xr-x 2 root root    0 Jul  6 11:57 power
-    lrwxrwxrwx 1 root root    0 Jul  6 11:57 subsystem -> ../../../../../../../../../../../../../class/enclosure
-    -rw-r--r-- 1 root root 4096 Jul  4 23:27 uevent
-    
-The 0 through 11 above represent the 12 drive slots in the HP StorageWorks D2600 I'm using in this build. 
-
-    [root@zfs1-1 /sys/class/enclosure/0:0:11:0/0]# ll
-    total 0
-    -rw-r--r-- 1 root root 4096 Jul  6 11:59 active
-    lrwxrwxrwx 1 root root    0 Jul  6 11:59 device -> ../../../../../../../port-0:0:0/end_device-0:0:0/target0:0:0/0:0:0:0
-    -rw-r--r-- 1 root root 4096 Jul  6 11:59 fault
-    -rw-r--r-- 1 root root 4096 Jul  6 11:59 locate
-    drwxr-xr-x 2 root root    0 Jul  6 11:59 power
-    -rw-r--r-- 1 root root 4096 Jul  6 11:59 status
-    -r--r--r-- 1 root root 4096 Jul  6 11:59 type
-    -rw-r--r-- 1 root root 4096 Jul  6 11:59 uevent
-
-Note the `device` directory and `locate` options. 
-Running `echo 1 > locate` will illuminate the drive beacon on the device present in that slot.
-
-    [root@zfs1-1 /sys/class/enclosure/0:0:11:0/0]# cd device
-
-    [root@zfs1-1 /sys/class/enclosure/0:0:11:0/0/device]# cat sas_address
-    0x5000c500236004a2
-
 The output of `multipath -ll` should show the paths, selection policy, SCSI device name and /dev/mapper device name (_e.g. 35000c500236061b3_) for each of the drives in the enclosure.
 
-    [root@zfs1-1 ~]# multipath -ll
-    35000c500236061b3 dm-11 HP      ,EF0450FARMV
-    size=419G features='0' hwhandler='0' wp=rw
-    |-+- policy='round-robin 0' prio=1 status=active
-    | `- 0:0:3:0  sde 8:64   active ready running
-    `-+- policy='round-robin 0' prio=1 status=enabled
-      `- 0:0:16:0 sdq 65:0   active ready running
-    35000c5007772e5ff dm-3 HP      ,EF0450FARMV
-    size=419G features='0' hwhandler='0' wp=rw
-    |-+- policy='round-robin 0' prio=1 status=active
-    | `- 0:0:2:0  sdd 8:48   active ready running
-    `-+- policy='round-robin 0' prio=1 status=enabled
-      `- 0:0:15:0 sdp 8:240  active ready running
-    35000c500236032f7 dm-0 HP      ,EF0450FARMV
-    size=419G features='0' hwhandler='0' wp=rw
-    |-+- policy='round-robin 0' prio=1 status=active
-    | `- 0:0:19:0 sdt 65:48  active ready running
-    `-+- policy='round-robin 0' prio=1 status=enabled
-      `- 0:0:6:0  sdh 8:112  active ready running
-
+    [root@stor-node1 etc]# multipath -ll
+    35000c50097d336f7 dm-8 SEAGATE ,ST6000NM0034
+    size=5.5T features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:5:0  sdg 8:96  active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:13:0 sdn 8:208 active ready running
+    35000a72030071051 dm-9 STEC    ,ZeusRAM
+    size=7.5G features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:6:0  sdh 8:112 active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:14:0 sdo 8:224 active ready running
+    35000c50097de6b6f dm-6 SEAGATE ,ST6000NM0034
+    size=5.5T features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:3:0  sde 8:64  active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:11:0 sdl 8:176 active ready running
+    35000c5008e90d647 dm-3 SEAGATE ,ST6000NM0034
+    size=5.5T features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:0:0  sdb 8:16  active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:8:0  sdi 8:128 active ready running
+    35000c50097913fe3 dm-4 SEAGATE ,ST6000NM0034
+    size=5.5T features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:1:0  sdc 8:32  active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:9:0  sdj 8:144 active ready running
+    35000c50083abebd3 dm-5 SEAGATE ,ST6000NM0034
+    size=5.5T features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:2:0  sdd 8:48  active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:10:0 sdk 8:160 active ready running
+    35000c50097d065c3 dm-7 SEAGATE ,ST6000NM0034
+    size=5.5T features='0' hwhandler='0' wp=rw
+    |-+- policy='service-time 0' prio=1 status=active
+    | `- 33:0:4:0  sdf 8:80  active ready running
+    `-+- policy='service-time 0' prio=1 status=enabled
+      `- 33:0:12:0 sdm 8:192 active ready running
+ 
 The `lsscsi` command can also help display topology. 
 _Note how the drives appear twice in the SAS layout._
 
-    [root@zfs1-2 ~]# lsscsi
-    [0:0:0:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdb
-    [0:0:1:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdc
-    [0:0:2:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdd
-    [0:0:3:0]    disk    HP       EF0450FARMV      HPD6  /dev/sde
-    [0:0:4:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdf
-    [0:0:5:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdg
-    [0:0:6:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdh
-    [0:0:7:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdi
-    [0:0:8:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdj
-    [0:0:9:0]    disk    HP       EF0450FARMV      HPD6  /dev/sdk
-    [0:0:10:0]   disk    HITACHI  HUSSL4010BSS600  A110  /dev/sdl
-    [0:0:11:0]   disk    STEC     ZeusRAM          C023  /dev/sdm
-    [0:0:12:0]   enclosu HP       D2600 SAS AJ940A 0150  -
-    [0:0:13:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdn
-    [0:0:14:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdo
-    [0:0:15:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdp
-    [0:0:16:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdq
-    [0:0:17:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdr
-    [0:0:18:0]   disk    HP       EF0450FARMV      HPD6  /dev/sds
-    [0:0:19:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdt
-    [0:0:20:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdu
-    [0:0:21:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdv
-    [0:0:22:0]   disk    HP       EF0450FARMV      HPD6  /dev/sdw
-    [0:0:23:0]   disk    HITACHI  HUSSL4010BSS600  A110  /dev/sdx
-    [0:0:24:0]   disk    STEC     ZeusRAM          C023  /dev/sdy
-    [0:0:25:0]   enclosu HP       D2600 SAS AJ940A 0150  -
-    [1:0:0:0]    disk    HP       LOGICAL VOLUME   6.64  /dev/sda
-    [1:3:0:0]    storage HP       P410i            6.64  -
+    [root@stor-node1 etc]# lsscsi
+    [2:0:0:0]    cd/dvd  NECVMWar VMware SATA CD00 1.00  /dev/sr0
+    [26:0:0:0]   disk    VMware   Virtual disk     2.0   /dev/sda
+    [33:0:0:0]   disk    SEAGATE  ST6000NM0034     MS2A  /dev/sdb
+    [33:0:1:0]   disk    SEAGATE  ST6000NM0034     MS84  /dev/sdc
+    [33:0:2:0]   disk    SEAGATE  ST6000NM0034     MS2A  /dev/sdd
+    [33:0:3:0]   disk    SEAGATE  ST6000NM0034     MS84  /dev/sde
+    [33:0:4:0]   disk    SEAGATE  ST6000NM0034     MS84  /dev/sdf
+    [33:0:5:0]   disk    SEAGATE  ST6000NM0034     MS84  /dev/sdg
+    [33:0:6:0]   disk    STEC     ZeusRAM          C018  /dev/sdh
+    [33:0:7:0]   enclosu HP       D2600 SAS AJ940A 0144  -
+    [33:0:8:0]   disk    SEAGATE  ST6000NM0034     MS2A  /dev/sdi
+    [33:0:9:0]   disk    SEAGATE  ST6000NM0034     MS84  /dev/sdj
+    [33:0:10:0]  disk    SEAGATE  ST6000NM0034     MS2A  /dev/sdk
+    [33:0:11:0]  disk    SEAGATE  ST6000NM0034     MS84  /dev/sdl
+    [33:0:12:0]  disk    SEAGATE  ST6000NM0034     MS84  /dev/sdm
+    [33:0:13:0]  disk    SEAGATE  ST6000NM0034     MS84  /dev/sdn
+    [33:0:14:0]  disk    STEC     ZeusRAM          C018  /dev/sdo
+    [33:0:15:0]  enclosu HP       D2600 SAS AJ940A 0144  -
 
 Once there's some idea of the SAS address layout of the drives, we can create a zpool. 
 
@@ -281,62 +242,50 @@ Once there's some idea of the SAS address layout of the drives, we can create a 
     # Set ashift=12 if using 4k-sector disks.
     # Set ashift=13 for NVMe or certain SSD drives.
     #
-    zpool create vol1 -o ashift=12 -o autoexpand=on -o autoreplace=on -o cachefile=none \ 
-    raidz1 35000c500236004a3 35000c50023614aef 35000c5007772e5ff \ 
-    raidz1 35000c500236061b3 35000c5002362f347 35000c500544508b7 \ 
-    raidz1 35000c500236032f7 35000c50023605c1b 35000c5002362ffab \
-    spare 35000c500236031ab
+    zpool create vol0 -f -o ashift=12 -o autoexpand=on -o autoreplace=on -o cachefile=none \
+    mirror 35000c5008e90d647 35000c50097913fe3 \
+    mirror 35000c50083abebd3 35000c50097de6b6f \
+    mirror 35000c50097d065c3 35000c50097d336f7 \
+    log 35000a72030071051
 
 The result:
 
-    [root@zfs1-1 ~]# zpool status -v
-      pool: vol1
+    [root@stor-node1 etc]# zpool status -v
+      pool: vol0
      state: ONLINE
-      scan: scrub repaired 0 in 1h14m with 0 errors on Sun Aug  7 05:00:49 2016
+      scan: none requested
     config:
-    
-    	NAME                   STATE     READ WRITE CKSUM
-    	vol1                   ONLINE       0     0     0
-    	  raidz1-0             ONLINE       0     0     0
-    	    35000c500236004a3  ONLINE       0     0     0
-    	    35000c50023614aef  ONLINE       0     0     0
-    	    35000c5007772e5ff  ONLINE       0     0     0
-    	  raidz1-1             ONLINE       0     0     0
-    	    35000c500236061b3  ONLINE       0     0     0
-    	    35000c5002362f347  ONLINE       0     0     0
-    	    35000c500544508b7  ONLINE       0     0     0
-    	  raidz1-2             ONLINE       0     0     0
-    	    35000c500236032f7  ONLINE       0     0     0
-    	    35000c50023605c1b  ONLINE       0     0     0
-    	    35000c5002362ffab  ONLINE       0     0     0
-    	logs
-    	  35000a7203008de44    ONLINE       0     0     0
-    	cache
-    	  35000cca0130c0a00    ONLINE       0     0     0
-    	spares
-    	  35000c500236031ab    AVAIL
 
-**Note**: *While the above shows a 3 x RAIDZ1 pool, the specifics of the design and layout depend on the application, redundancy and performance requirements. ZFS mirrors or RAID2/3 are always options. For this particular setup though, 9 x 7200 RPM SAS disks in the 3 x 3 setup [consistently outperformed](http://i.imgur.com/SeSlmH8.png) a group of 10 disks arranged in mirrors.*
+        NAME                   STATE     READ WRITE CKSUM
+        vol0                   ONLINE       0     0     0
+          mirror-0             ONLINE       0     0     0
+            35000c5008e90d647  ONLINE       0     0     0
+            35000c50097913fe3  ONLINE       0     0     0
+          mirror-1             ONLINE       0     0     0
+            35000c50083abebd3  ONLINE       0     0     0
+            35000c50097de6b6f  ONLINE       0     0     0
+          mirror-2             ONLINE       0     0     0
+            35000c50097d065c3  ONLINE       0     0     0
+            35000c50097d336f7  ONLINE       0     0     0
+        logs
+          35000a72030071051    ONLINE       0     0     0
+
+    errors: No known data errors
 
 **Recommended ZFS filesystem settings for EL7.x**
 
 There are some ZFS filesystem settings that make sense to set at the pool level when working with RHEL/CentOS 7.x.
 
-Disable access times.
+Disable access times, change acltype to enable filesystem ACLs, enable `xattr=sa` workaround for [file space reclamation bug](https://github.com/zfsonlinux/zfs/issues/1548) under SELinux and to prevent certain performance issues in edge cases.
 
-    zfs set atime=off vol1
-
-Change acltype to enable filesystem ACLs.
-
-    zfs set acltype=posixacl vol1
-
-Enable `xattr=sa` workaround for [file space reclamation bug](https://github.com/zfsonlinux/zfs/issues/1548) under SELinux and to prevent certain performance issues in edge cases.
-
-    zfs set xattr=sa vol1
+    zfs set atime=off vol0
+    zfs set acltype=posixacl vol0
+    zfs set xattr=sa vol0
+    zfs set compression=lz4 vol0
 
 I enable [lz4 compression](http://cyan4973.github.io/lz4/) on almost all ZFS filesystems by default. I set this at the pool level so descendant and automatically-created filesystems inherit the property. The impact is low; essentially trading CPU for storage efficiency.
 
-    zfs set compression=lz4 vol1
+
 
 **Cluster initialization:**
 
