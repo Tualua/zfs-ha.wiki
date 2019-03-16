@@ -66,9 +66,13 @@ ___
 **VM Setup:**  
 
 **Storage node setup (both nodes):**  
+
 1. Install latest CentOS 7
-2. Update 
-    yum update
+
+2. Update
+
+    yum -y update
+
 
 
 
