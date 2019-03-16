@@ -1,31 +1,8 @@
+All credits goes to @ewwhite for his original guide https://github.com/ewwhite/zfs-ha/wiki
 
-
-ZFS High-Availability NAS
+ZFS High-Availability vNAS
 =========================
 
-ZFS Advantages:
-
-- More intelligent storage for application servers and a serious replacement for **[LVM](https://en.wikipedia.org/wiki/Logical_Volume_Manager_%28Linux%29)**.
-- Great shared storage options to back virtualization environments.
-- Useful for large-scale backup targets.
-- Atomic snapshots. 
-- Flexible replication. 
-- Transparent filesystem compression.
-
-ZFS Downsides:
-
-- *Good* ZFS implementations sometimes require specialized knowledge and [adherence to best practices](http://nex7.blogspot.com/2013/03/readme1st.html).
-- It's easy to make irreversible mistakes. (often due to poor design or inappropriate hardware choices).
-- There's a lot of contradictory ZFS information online due to the filesystem's appeal to *"home lab"* users.
-- **Options for high availability are costly, tightly associated with commercial storage solutions and may not work well.**
-
-Expanding on the final point, the traditional method of achieving high availability on a ZFS storage array means paying for licensing of a commercial product suite. The most common options in the marketplace are [NexentaStor](https://nexenta.com/products/nexentastor), [QuantaStor](http://www.osnexus.com/storage-appliance-os/), [RSF-1](http://www.high-availability.com/zfs-ha-plugin/) and [Zetavault](http://www.zeta.systems/zetavault/high-availability/).
-
-These products are proven to work and have existing user bases, but some have [particularly unattractive licensing schemes](https://static1.squarespace.com/static/545a62d4e4b02643996231f0/t/54b803dae4b06fad9b8d8b85/1421345754630/osn_quantastor_2015_price_guide.pdf). Notably, NexentaStor and QuantaStor have capacity-based licensing models that don't work well for my use case. The high-availability licensing add-ons to both solutions are expensive, yet still place the onus of the hardware build, validation, deployment and ongoing support on the customer. Zetavault has made positive strides in providing an [interesting shared-nothing architecture](http://www.zeta.systems/blog/2016/10/11/High-Availability-Storage-On-Dell-PowerEdge-&-HP-ProLiant/) that may work for some situations.
-
-As a consultant, I work with small businesses who have simple VMware estates (2-6 hosts), but need robust storage to back the solution. They typically have less than 6 Terabytes of usable storage requirements, but the cost of lower tier SAN storage is way out of line with their technology budgets.
-
-A licensed highly-available build of a 16TB raw commercial ZFS array built atop commodity hardware approaches $25-30k. Without HA, that solution may be less than $8k. The HA option is very close to the price of a fully-integrated storage array like [Nimble](https://www.nimblestorage.com) or [Tegile](http://www.tegile.com). The value proposition of the commercial ZFS solution is low when placed in this context. 
 
 Objectives
 ---------
@@ -67,14 +44,43 @@ ___
 
 **Storage node setup (both nodes):**  
 
-1. Install latest CentOS 7
+***OS Setup***
 
-2. Update
+Install latest CentOS 7  
+https://wiki.centos.org/Download  
+
+Update  
 
     yum -y update
 
+Install epel with some handy tools 
 
+    yum -y install mc nano wget epel-release
 
+Install elrepo 
+
+    rpm --import https://www.elrepo.org/RPM-GPG-KEY-elrepo.org
+    yum -y install https://www.elrepo.org/elrepo-release-7.0-3.el7.elrepo.noarch.rpm
+
+Update kernel to kernel-lt (4.4) and install kernel-devel and headers (will need it later)
+
+    yum -y --enablerepo=elrepo-kernel install kernel-lt kernel-lt-devel kernel-lt-headers
+
+Edit _/etc/default/grub_ and set `GRUB_DEFAULT=0`
+
+Update grub config
+
+    grub2-mkconfig -o /boot/grub2/grub.cfg
+
+Reboot with new kernel
+
+    reboot
+
+Install the ZFS filesystem
+_it will take some time_
+  
+    yum -y localinstall http://download.zfsonlinux.org/epel/zfs-release.el7_6.noarch.rpm
+    yum install zfs
 
 **Corosync/Pacemaker setup:**  
 _Additional information about the [RHEL High Availability Add-On](https://access.redhat.com/documentation/en-US/Red_Hat_Enterprise_Linux/7/html/High_Availability_Add-On_Reference/ch-overview-HAAR.html)._
@@ -84,14 +90,11 @@ For simplification, disable firewalld for the build process. This can definitely
     systemctl stop firewalld
     systemctl disable firewalld
 
-Install the ZFS filesystem by downloading the ZFS and kernel-devel packages.
-  
-    yum localinstall http://download.zfsonlinux.org/epel/zfs-release.el7_6.noarch.rpm
-    yum install kernel-devel zfs
 
-Install the RHEL cluster suite and multipath software.
 
-    yum install pcs fence-agents-all device-mapper-multipath
+Install the RHEL cluster suite
+
+    yum -y install pcs fence-agents-all
 
 Start the Pacemaker and Corosync services.
 
@@ -103,6 +106,25 @@ Start the Pacemaker and Corosync services.
 The multipath daemon will not start without a configuration file present.
 
     touch /etc/multipath.conf
+
+Edit multipath configuration for node #1
+
+    defaults {
+      user_friendly_names yes
+      find_multipaths yes
+      reservation_key 0x1
+    }
+
+For node #2
+
+    defaults {
+      user_friendly_names yes
+      find_multipaths yes
+      reservation_key 0x2
+    }
+
+Enable and start multipathd
+
     systemctl start multipathd
     systemctl enable multipathd
 
