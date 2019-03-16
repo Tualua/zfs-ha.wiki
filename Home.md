@@ -3,10 +3,6 @@
 ZFS High-Availability NAS
 =========================
 
-The [ZFS filesystem](https://en.wikipedia.org/wiki/ZFS) has been a game-changer in the way we approach local application data storage, shared storage solutions, replication and general data backup. 
-
-I've been a long-time proponent of ZFS storage in a variety of scenarios, going back to my first experiences with OpenSolaris in 2008, buying my own [ZFS Thumper/Thor in 2009](https://www.flickr.com/photos/ewwhite/albums/72157615393965826), adopting [ZFS on Linux](http://zfsonlinux.org) for production use in 2012, and through continued contributions to the [StackExchange/ServerFault](http://serverfault.com/users/13325/ewwhite?tab=profile) communities.
-
 ZFS Advantages:
 
 - More intelligent storage for application servers and a serious replacement for **[LVM](https://en.wikipedia.org/wiki/Logical_Volume_Manager_%28Linux%29)**.
@@ -33,86 +29,9 @@ A licensed highly-available build of a 16TB raw commercial ZFS array built atop 
 
 Objectives
 ---------
-Build a highly-available dual-controller storage array using open-source technologies.  
-This solution should be capable of presenting shared storage to any NFS client.  
-This should be the ZFS equivalent of an dual-controller array like the [HP StorageWorks MSA2040](http://www8.hp.com/us/en/products/disk-storage/product-detail.html?oid=5386548#!tab=features).
-
 ____
 
-The key to this high-availability storage design is a shared SAS-attached storage enclosure,  or JBOD.
-Examples of this include:
-
-- HP StorageWorks [D2600](https://www.hpe.com/h20195/v2/GetPDF.aspx/c04111697.pdf)/[D2700](https://www.hpe.com/h20195/v2/GetPDF.aspx/c04111697.pdf)/[D3600](http://www8.hp.com/h20195/v2/GetPDF.aspx/c04227611.pdf)/[D3700](http://www8.hp.com/h20195/v2/GetPDF.aspx/c04227611.pdf) 2U enclosures.
-- HP StorageWorks [MDS600](http://www.bargainhardware.co.uk/content/HP%20Storage%20Works%20MSD600.pdf) and [D6000-series](http://www8.hp.com/h20195/v2/GetDocument.aspx?docname=c04111505&search=mds600) high-density enclosures
-- Sun Microsystems/Oracle [J4410](https://docs.oracle.com/cd/E26765_01/html/E26399/maintenance__hardware__overview__shelf__sas2.html#scrolltoc) JBOD.
-- Dell PowerVault [MD1200](http://www.dell.com/downloads/global/products/pvaul/en/storage-powervault-md1200-specsheet.pdf).
-- DataON [DNS-1660](http://www.dataonstorage.com/dns-jbod-enclosure/dns-1660-4u-60-bay-6g-35inch-sassata-jbod.html).
-
-These external SAS enclosures all feature:
-
-- Redundant power supplies and fans.
-- SAS expander logic on the backplane.
-- Redundant SAS controllers (*I/O modules*) with end-to-end multipathing to accommodate dual-ported SAS disks. ***Dual-ported SAS drives are critical to the success of this design!***
-- SCSI enclosure services (SES) sensors for communication of enclosure component status.
-
-[![HP StorageWorks D2700 25-bay enclosure](http://i.imgur.com/gNwRuCb.png)](http://i.imgur.com/gNwRuCb.png)
-
-To complement the shared JBOD enclosure, we need two servers (*head nodes or controllers*) to provide client connectivity and compute/RAM resources for the ZFS array.
-
-It make sense to scale the specifications of the head nodes to meet the anticipated workload of the installation. Variables may include:
-
-- **PCIe slot connectivity** - For NICs, SAS host bus adapters and future expansion.
-- **RAM** - ZFS leverages system RAM for read and write caching. Maximizing RAM amount (within reason) can help accelerate I/O workloads.
-- **Speed and number of CPUs** - This impacts data compression performance.
-- **Cost** - .
-
-My recommendation is to use an Intel [Nehalem](https://en.wikipedia.org/wiki/Nehalem_%28microarchitecture%29), [Westmere](https://en.wikipedia.org/wiki/Westmere_%28microarchitecture%29) or newer CPU with four or more cores. 
-
-Example budget parts manifest
---------------
-
-Low-cost build manifest for a simple 12TB usable storage array *(under $3.5k)*:
-
-> - 2 x [HP ProLiant DL360 G7](https://www.ebay.com/sch/i.html?_from=R40&_trksid=m570.l1313&_nkw=dl360+g7&_sacat=0) rackmount servers (~$750 total) 
-> - 2 x [HP H221](http://h20564.www2.hpe.com/hpsc/doc/public/display?docId=emr_na-c03231137) SAS HBA ($240 total) 
-> - 4 x SAS SFF-8088 external SAS cables ($100 total) 
-> - 1 x [HP StorageWorks D2600](http://www.ebay.com/itm/AJ940A-HP-STORAGEWORKS-D2600-DISK-ENCLOSURE-Rail-kit-included-/162148323089) 12-bay SAS enclosure (~$600 total) 
-> - 10 x [HP 2TB](http://www.ebay.com/itm/HP-507616-B21-508010-001-2TB-SAS-7-2K-6GB-3-5-HDD-/170672527477?hash=item27bce01875:g:mh8AAOSwbYZXdEFM) dual-port SAS hard drives ($700 total) 
-> - 1 x [SAS SSD](http://www.ebay.com/itm/152044917171) for L2ARC ($200) - _2.5" disks will need a [3.5" adapter](https://www.amazon.com/gp/product/B00DCBFF8Q/ref=oh_aui_detailpage_o02_s00?ie=UTF8&psc=1)_
-> - 1 x [Stec ZeusRAM](http://www.ebay.com/sch/i.html?_odkw=zeusram&_osacat=0&_from=R40&_trksid=p2045573.m570.l1313.TR0.TRC0.H0.TRS0&_nkw=zeusram&_sacat=0) SAS DRAM SSD for ZIL/SLOG ($600)
-
-_HP StorageWorks D2600 fully disassembled._
-[![enter image description here](http://i.imgur.com/bTOqqxP.jpg)](http://i.imgur.com/bTOqqxP.jpg)
-
-_Front view of HP ProLiant DL360 G7 head nodes and D2600 JBOD._
-[![enter image description here](http://i.imgur.com/bo790aX.jpg)](http://i.imgur.com/bo790aX.jpg)
-
-_Rear view of servers and JBOD with 6G SAS cabling._
-[![enter image description here](http://i.imgur.com/goIxUMr.jpg)](http://i.imgur.com/goIxUMr.jpg)
-
-Example high-end parts manifest
--------------------------------
-
-Build manifest for a 24TB usable storage array using new components *(under $15k)*:
-
-> - 2 x HP ProLiant DL360 Gen8/Gen9 rackmount servers ($6000 total)
-> - 2 x HP H241 SAS HBA ($400 total)
-> - 4 x SAS SFF-8644 external cables ($280 total)
-> - 1 x HP StorageWorks D3600 12-bay SAS enclosure ($2500 total)
-> - 10 x HP 4TB dual-port SAS hard drives ($4000 total)
-> - 1 x read-optimized SSD for L2ARC ($400 total)
-> - 1 x low-latency SSD for ZIL/SLOG ($800)
-
-**Note**: *The ZIL/SLOG device can be mirrored, depending on requirements. I tend to use the Stec ZeusRAM 8GB SSD for this purpose. Failure or wearout are very uncommon due to the nature of the device's architecture. If using a non DRAM-based SSD, it may make sense to mirror the SLOG.* 
-
-_Front view of HP ProLiant DL360p Gen8 head nodes and D3600 JBOD._
-[![enter image description here](http://i.imgur.com/GHXJn5o.jpg)](http://i.imgur.com/GHXJn5o.jpg)
-
-_Rear view of servers and JBOD with 12G SAS cabling._
-[![enter image description here](http://i.imgur.com/CCH7FDn.jpg)](http://i.imgur.com/CCH7FDn.jpg)
-
-***
-
+The key to this high-availability  is
 Physical setup
 --------------
 
@@ -142,6 +61,13 @@ Cluster configuration
 
 These steps describe the construction of a two host, single JBOD cluster that manages a single ZFS pool comprised of 10 data drives *(9 pool+hot spare)* and separate SLOG (ZIL) and L2ARC drives. 
 ___
+**ESXi hardware:**  
+
+**VM Setup:**  
+
+**Storage node setup (both nodes):**  
+1. Install latest CentOS 7 
+
 
 **Corosync/Pacemaker setup:**  
 _Additional information about the [RHEL High Availability Add-On](https://access.redhat.com/documentation/en-US/Red_Hat_Enterprise_Linux/7/html/High_Availability_Add-On_Reference/ch-overview-HAAR.html)._
@@ -465,15 +391,6 @@ This condenses the NFS daemon, exports and NFS notify steps into the zpool expor
 
 Here's a demonstration of the following actions on the array while a CentOS VMware virtual machine is being installed. The average failover time is 7 seconds.
 
-- Controlled [failover from node1 to node2](https://player.vimeo.com/video/178573023?autoplay=1#t=0m3s) (standby).
-- Controlled [failover from node2 to node1](https://player.vimeo.com/video/178573023?autoplay=1#t=0m36s) (unstandby/standby).
-- [Failback from node1 to node2](https://player.vimeo.com/video/178573023?autoplay=1#t=1m5s).
-- Hard [power-off of node2](https://player.vimeo.com/video/178573023?autoplay=1#t=1m36s) and automated failover to node1.
-
-VMware and the virtual machine are unaffected.
-
-*[Video: ZFS HA Cluster failover under VMware.](https://vimeo.com/178573023)* 
-<a href="https://player.vimeo.com/video/178573023?autoplay=1" target=_blank>![ZFS HA Cluster failover examples under VMware](http://i.imgur.com/dacuzO6.png)</a>
 
 
 Tuning
