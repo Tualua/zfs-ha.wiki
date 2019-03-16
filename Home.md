@@ -51,8 +51,9 @@ ___
 Install latest CentOS 7  
 https://wiki.centos.org/Download  
 
-Update  
+Update and install open-vm-tools 
 
+    yum -y install open-vm-tools
     yum -y update
 
 Install epel with some handy tools 
@@ -112,7 +113,7 @@ The multipath daemon will not start without a configuration file present.
 Edit multipath configuration for node #1
 
     defaults {
-      user_friendly_names yes
+      user_friendly_names no
       find_multipaths yes
       reservation_key 0x1
     }
@@ -303,27 +304,37 @@ Enable and start the Pacemaker and Corosync system services.
     systemctl start pcsd
     
 Authorize the cluster nodes. 
-Here, I use the name "zfs-cluster", but choose something appropriate.
+Here, I use the name "stor-cluster", but choose something appropriate.
 
-    pcs cluster auth zfs-node1 zfs-node2
-    pcs cluster setup --start --name zfs-cluster zfs-node1,zfs-node1-ext zfs-node2,zfs-node2-ext
+    pcs cluster auth stor-node1-data stor-node2-data
+    pcs cluster setup --start --name stor-cluster stor-node1-data,stor-node1-hb stor-node2-data,stor-node2-hb
 
 Set the quorum policy to "ignore" since this is a two-node cluster:
 
     pcs property set no-quorum-policy=ignore
 
-Create a STONITH device using SCSI reservations of the ZFS pool disks. List all of the devices that should be associated with this specific pool. 
+Create a STONITH device using SCSI reservations of the ZFS pool disks. List all of the devices that should be associated with this specific pool. Personally, I have encountered a lot of errors like
+    [  801.191590] sd 14:0:1:0: reservation conflict
+    [  801.191604] sd 14:0:1:0: [sdc] FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK
+    [  801.191610] sd 14:0:1:0: [sdc] CDB: Read(32)
+    [  801.191615] sd 14:0:1:0: [sdc] CDB[00]: 7f 00 00 00 00 00 00 18 00 09 20 00 00 00 00 00
+    [  801.191620] sd 14:0:1:0: [sdc] CDB[10]: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08
+    [  801.191625] blk_update_request: critical nexus error, dev sdc, sector 0
+
+After some googling i found this article https://access.redhat.com/solutions/316073 which recommends using 
+
+
 
     pcs stonith create fence-vol1 fence_scsi pcmk_monitor_action="metadata" pcmk_host_list="zfs-node1,zfs-node2" devices="/dev/mapper/35000c500236061b3,/dev/mapper/35000c500236032f7,/dev/mapper/35000c5007772e5ff,/dev/mapper/35000c50023614aef,/dev/mapper/35000a7203008de44,/dev/mapper/35000c500236004a3,/dev/mapper/35000c5002362ffab,/dev/mapper/35000c500236031ab,/dev/mapper/35000c50023605c1b,/dev/mapper/35000c500544508b7,/dev/mapper/35000c5002362f347" meta provides=unfencing 
 
 Create a ZFS pool resource to correspond to the zpool configuration. The pool name here is "vol1".
 
-    pcs resource create vol1 ZFS params pool="vol1" importargs="-d /dev/mapper/" op start timeout="90" op stop timeout="90" --group=group-vol1
+    pcs resource create vol0 ZFS params pool="vol0" importargs="-d /dev/mapper/" op start timeout="90" op stop timeout="90" --group=group-vol0
 
 Define a virtual IP that floats between nodes. This is associated with the ZFS pool. 
 A benefit is that this gives you the option to run dual-active clustering with mutual failover by pinning a ZFS pool to a head node.
 
-    pcs resource create vol1-ip IPaddr2 ip=192.168.77.18 cidr_netmask=24 --group group-vol1
+    pcs resource create vol0-ip IPaddr2 ip=192.168.90.10 cidr_netmask=24 --group group-vol0
 
 Set a default "stickiness" value to prevent flapping between nodes after a failover event.
 
