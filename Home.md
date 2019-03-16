@@ -66,7 +66,10 @@ ___
 **VM Setup:**  
 
 **Storage node setup (both nodes):**  
-1. Install latest CentOS 7 
+1. Install latest CentOS 7
+2. Update 
+    yum update
+
 
 
 **Corosync/Pacemaker setup:**  
