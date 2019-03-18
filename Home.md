@@ -135,7 +135,7 @@ Download the [ZFS zpool Pacemaker OCF agent](https://github.com/skiselkov/stmf-h
 This allows the ZFS pool to be exported and imported to each cluster node during failover.
 
     cd /usr/lib/ocf/resource.d/heartbeat/
-    wget https://github.com/skiselkov/stmf-ha/raw/master/heartbeat/ZFS
+    wget https://raw.githubusercontent.com/Tualua/stmf-ha/master/heartbeat/ZFS
     chmod +x ZFS
 
 Networking depends on how clients will consume data from this NAS.
